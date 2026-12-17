@@ -140,6 +140,19 @@ pub(super) fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// 展开 reqwest 错误的 source 链。Display 只显示「error sending request for url (...)」，
+/// 真实原因（DNS 解析失败 / 连接拒绝 / TLS 握手）藏在 source 里，不展开没法定位。
+/// （2026-12-17：内网 DNS 瞬时故障时用户只看到 "error sending request"，排查被糊了很久。）
+fn err_chain(e: &dyn std::error::Error) -> String {
+    let mut msg = String::new();
+    let mut src = e.source();
+    while let Some(s) = src {
+        msg.push_str(&format!(" ← {}", s));
+        src = s.source();
+    }
+    msg
+}
+
 // ============================================================================
 // 客户端
 // ============================================================================
@@ -224,11 +237,15 @@ impl FineReportClient {
             .post(&url)
             .header("Content-Type", "application/json")
             .header("User-Agent", UA)
+            // 帆软靠这个头区分 AJAX 与页面跳转：缺了它登录接口返回 200 + 空响应体，
+            // JSON 解析报 "EOF while parsing a value at line 1 column 0"（2026-12-17 实测）。
+            // 报表链路的请求（get_editor_config / submit_filter / fetch_report_html）都带，唯独登录漏了。
+            .header("X-Requested-With", "XMLHttpRequest")
             .header("Accept", "application/json")
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("帆软登录请求失败: {}", e))?;
+            .map_err(|e| format!("帆软登录请求失败: {}{}", e, err_chain(&e)))?;
 
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
